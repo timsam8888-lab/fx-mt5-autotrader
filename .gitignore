@@ -4,3 +4,4 @@
 FXAnalysis_SeenSignals.txt
 .DS_Store
 Thumbs.db
+local-scanner/.cache/

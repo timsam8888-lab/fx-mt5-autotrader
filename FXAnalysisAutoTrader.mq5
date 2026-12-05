@@ -130,7 +130,7 @@ int OnInit()
    LoadSeenSignals();
    ResetDailyTrackerIfNeeded();
 
-   int pollSec = MathMax(15, InpPollSeconds);
+   int pollSec = MathMax(5, InpPollSeconds);
    EventSetTimer(pollSec);
 
    g_lastStatusMsg = "Started (Polling every " + IntegerToString(pollSec) + "s)";

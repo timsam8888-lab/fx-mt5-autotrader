@@ -64,3 +64,18 @@
 - **點差與滑價保護**：點差超過停損距離 25% 不進場；市價單偏離原進場位超過 `0.45R` 不追價。
 - **重啟防重複下單**：已處理訊號 ID 會寫入 `MQL5/Files/FXAnalysis_SeenSignals.txt`，重開 MT5 或 VPS 不會重複開倉。
 - **Magic Number 隔離**：預設 `20260501`，完全不干擾你的手動單。
+
+---
+
+## 進階加速：本機 10 秒極速掃描（方案一）
+
+如果不希望受到 GitHub Actions 免費排程偶發延遲影響，可以直接在你跑 MT5 的同一台 Windows 電腦啟動 `local-scanner/`，達成 **每 10 秒掃描一次、5 分 K 收盤秒進場**：
+
+1. 確認電腦已安裝 [Node.js LTS](https://nodejs.org/)（免 `npm install`，零外部套件）。
+2. 下載本專案，雙擊 `local-scanner\start-scanner.bat`（小黑窗縮小即可，會自動從 `fx-analysis-web` 同步最新策略）。
+3. 在 MT5 按 `Ctrl + O` → `EA 交易` → WebRequest 白名單新增 `http://127.0.0.1:8787`。
+4. 在 MT5 圖表按 `F7` → 輸入（Inputs）：
+   - `InpPollSeconds` 改成 `10`
+   - `InpApiUrl` 改成 `http://127.0.0.1:8787/mt5-signals.json`
+   - 按「確定」即完成！
+
