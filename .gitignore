@@ -1,0 +1,6 @@
+*.ex5
+*.log
+*.ini
+FXAnalysis_SeenSignals.txt
+.DS_Store
+Thumbs.db
