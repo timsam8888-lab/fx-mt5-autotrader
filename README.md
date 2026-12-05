@@ -46,11 +46,11 @@
 | :--- | :--- | :--- | :--- |
 | `InpDemoOnly` | `true`（鎖定模擬倉） | 確認穩定後改 `false` | 確認穩定後改 `false` |
 | `InpSizingMode` | `SIZING_RISK_PERCENT` | `SIZING_RISK_PERCENT` | `SIZING_RISK_PERCENT` |
-| `InpRiskPercent` | `2.0%` | `2.0% ~ 3.0%` | `2.0% ~ 3.0%` |
+| `InpRiskPercent` | `5.0%` | `5.0%`（與網站一致） | `5.0%` |
 | `InpSkipIfMinLotOverRisk` | `true` | `true`（防黃金/大點距超額虧損） | `true` |
-| `InpMaxLotSize` | `0.10` | `0.02` | `0.20`（美分倉相當於標準 0.002） |
+| `InpMaxLotSize` | `0.10` | `0.05` | `0.50`（美分倉相當於標準 0.005） |
 | `InpMaxOpenPositions` | `5` | `3` | `5` |
-| `InpDailyLossLimitPct` | `10.0%` | `10.0%` | `10.0%` |
+| `InpDailyLossLimitPct` | `15.0%` | `15.0%` | `15.0%` |
 
 > **100u 實盤提示**：如果使用標準倉（最小 `0.01 手`），當黃金（`XAUUSD`）或高波動外匯的停損距離較寬、導致 `0.01 手` 虧損超過你設定的風險上限 × `1.5` 倍時，`InpSkipIfMinLotOverRisk = true` 會自動跳過該筆交易並在左上角顯示原因，避免單筆就重傷本金。若券商支援 **美分倉（Cent）**，100u = 10,000 美分，倉位切分會精準得多。
 

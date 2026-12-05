@@ -27,7 +27,7 @@ input group "=== 1. 安全與模擬倉保護 (Safety) ==="
 input bool   InpDemoOnly             = true;    // 僅允許模擬倉執行（測試確認沒問題後再改為 false）
 input ulong  InpMagicNumber          = 20260501;// EA 專屬 Magic Number（不影響手動單）
 input int    InpPollSeconds          = 30;      // 訊號輪詢間隔（秒，建議 30~60）
-input int    InpMaxFeedAgeSec        = 600;     // 訊號檔超過幾秒未更新則暫停開新倉（防過期）
+input int    InpMaxFeedAgeSec        = 1800;    // 訊號檔超過幾秒未更新則暫停開新倉（防過期）
 
 input group "=== 2. 訊號來源 (GitHub Signal Feed) ==="
 input string InpApiUrl               = "https://api.github.com/repos/timsam8888-lab/fx-analysis-web/contents/mt5-signals.json?ref=strategy-data";
@@ -44,8 +44,8 @@ input double InpMaxSpreadToRisk      = 0.25;    // 點差超過停損距離的�
 
 input group "=== 4. 資金與倉位控管 (Position Sizing & 100u Guard) ==="
 input ENUM_SIZING_MODE InpSizingMode = SIZING_RISK_PERCENT; // 倉位計算模式
-input double InpRiskPercent          = 2.0;     // 單筆風險百分比（%，100u 建議 2%~5%）
-input double InpFixedRiskUSD         = 2.0;     // 固定風險金額（SIZING_FIXED_USD 時生效）
+input double InpRiskPercent          = 5.0;     // 單筆風險百分比（%，與網站預設 5% 對齊）
+input double InpFixedRiskUSD         = 5.0;     // 固定風險金額（SIZING_FIXED_USD 時生效）
 input double InpFixedLot             = 0.01;    // 固定手數（SIZING_FIXED_LOT 時生效）
 input bool   InpSkipIfMinLotOverRisk = true;    // 最小手數(0.01)風險超標時跳過（保護 100u 帳戶）
 input double InpMinLotRiskTolerance  = 1.5;     // 最小手數風險容忍倍數（例如 1.5 表示可容忍到 1.5x）
@@ -55,7 +55,7 @@ input group "=== 5. 帳戶風控上限 (Risk Limits) ==="
 input int    InpMaxOpenPositions     = 5;       // 同時最大持倉數
 input int    InpMaxPendingOrders     = 8;       // 同時最大掛單數
 input int    InpMaxPerSymbol         = 1;       // 單一商品最大持倉＋掛單數
-input double InpDailyLossLimitPct    = 10.0;    // 單日最大虧損熔斷（%，達標後當日停開新倉）
+input double InpDailyLossLimitPct    = 15.0;    // 單日最大虧損熔斷（%，達標後當日停開新倉）
 input int    InpDeviationPoints      = 30;      // 市價單最大允許滑價（Points）
 
 input group "=== 6. 券商商品代碼對應 (Broker Symbol Mapping) ==="
