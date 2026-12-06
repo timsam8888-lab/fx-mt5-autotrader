@@ -90,10 +90,11 @@ async function loadEngineAndCalendar() {
     downloadToCache('economic-calendar.json', 'economic-calendar.json'),
   ]);
 
-  // Write local ESM modules with clean import and exported buildSignals
+  // Write local ESM modules with clean import and ensure buildSignals is exported
+  const hasExport = /export\s+function\s+buildSignals\b/.test(engineSrc);
   const patchedEngine = engineSrc
     .replace(/['"]\.\/replay-advanced\.mjs\?[^'"]*['"]/g, "'./replay-advanced.mjs'")
-    + '\nexport { buildSignals };\n';
+    + (hasExport ? '' : '\nexport { buildSignals };\n');
 
   const engineFile = path.join(CACHE_DIR, 'replay-combo-engine.mjs');
   const advancedFile = path.join(CACHE_DIR, 'replay-advanced.mjs');
@@ -421,7 +422,7 @@ const server = http.createServer((req, res) => {
 
 server.listen(PORT, HOST, async () => {
   console.log('==============================================================');
-  console.log('  FX-analysis 5-Product Combo Scanner v2.0 (10s Local Feed)');
+  console.log(`  FX-analysis Combo Scanner v2.0 (${config.combos.map(c => c.pair).join(' + ')})`);
   console.log(`  Feed URL : http://${HOST}:${PORT}/mt5-signals.json`);
   console.log(`  Interval : every ${SCAN_INTERVAL_MS / 1000} seconds (5m closed bars)`);
   console.log('==============================================================');
