@@ -1,0 +1,54 @@
+{
+  "version": 2,
+  "description": "FX-analysis 五分盤綜合第一名 5 商品組合設定（20/20 淨正 R 天數）",
+  "commissionPerLot": 6,
+  "slippageBps": 1,
+  "maxHoldMinutes": 240,
+  "combos": [
+    {
+      "symbol": "XAUUSD",
+      "pair": "XAU/USD",
+      "biquote": "XAUUSD",
+      "strategies": ["range", "macd", "asia"],
+      "rr": 3,
+      "score": 98.9,
+      "label": "20根區間突破＋MACD＋亞洲箱突破"
+    },
+    {
+      "symbol": "XAGUSD",
+      "pair": "XAG/USD",
+      "biquote": "XAGUSD",
+      "strategies": ["pull", "range", "goldRsi", "goldCross"],
+      "rr": 3,
+      "score": 99.9,
+      "label": "均線回踩突破＋20根突破＋EMA/RSI/Stoch＋EMA9/21"
+    },
+    {
+      "symbol": "BRUSD",
+      "pair": "BR/USD",
+      "biquote": "UKOIL",
+      "strategies": ["sma", "walkMl"],
+      "rr": 2,
+      "score": 99.3,
+      "label": "SMA10/30交叉＋逐日機器學習"
+    },
+    {
+      "symbol": "XNGUSD",
+      "pair": "XNG/USD",
+      "biquote": "XNGUSD",
+      "strategies": ["oilRsi", "crows", "vwap", "zrev"],
+      "rr": 3,
+      "score": 99.4,
+      "label": "RSI30/70＋三根同色＋VWAP耗竭＋Z分數回歸"
+    },
+    {
+      "symbol": "BTCUSD",
+      "pair": "BTC/USD",
+      "provider": "bitstamp",
+      "strategies": ["btcBand", "cofi", "walkMl"],
+      "rr": 1,
+      "score": 96.2,
+      "label": "布林RSI/EMA＋CofiBit＋逐日機器學習"
+    }
+  ]
+}

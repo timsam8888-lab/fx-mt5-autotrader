@@ -1,12 +1,12 @@
 //+------------------------------------------------------------------+
 //|                                        FXAnalysisAutoTrader.mq5  |
-//|                    FX-analysis "今日最優配對 & 自動掃描" MT5 EA    |
+//|        FX-analysis 五分盤 5 商品策略組合全自動 MT5 EA (v2.0)       |
 //|         https://timsam8888-lab.github.io/fx-analysis-web/        |
 //+------------------------------------------------------------------+
 #property copyright "FX-analysis"
 #property link      "https://timsam8888-lab.github.io/fx-analysis-web/"
-#property version   "1.00"
-#property description "Pure MQL5 EA executing FX-analysis daily optimal rotation signals (Strategies 1-12) with exact SL/TP & 100u risk guardrails."
+#property version   "2.00"
+#property description "Pure MQL5 EA executing FX-analysis 5-product top 5m combo strategies (XAU/XAG/BR/XNG/BTC) with exact SL/TP, 4h max-hold exit, and strict risk limits."
 
 #include <Trade\Trade.mqh>
 
@@ -21,41 +21,42 @@ enum ENUM_SIZING_MODE
 };
 
 //+------------------------------------------------------------------+
-//| Input Parameters                                                 |
+//| Input Parameters (Aligned with user's exact 5-product setup)     |
 //+------------------------------------------------------------------+
 input group "=== 1. 安全與模擬倉保護 (Safety) ==="
 input bool   InpDemoOnly             = true;    // 僅允許模擬倉執行（測試確認沒問題後再改為 false）
 input ulong  InpMagicNumber          = 20260501;// EA 專屬 Magic Number（不影響手動單）
-input int    InpPollSeconds          = 30;      // 訊號輪詢間隔（秒，建議 30~60）
+input int    InpPollSeconds          = 10;      // 訊號輪詢間隔（秒，建議 10）
 input int    InpMaxFeedAgeSec        = 1800;    // 訊號檔超過幾秒未更新則暫停開新倉（防過期）
 
-input group "=== 2. 訊號來源 (GitHub Signal Feed) ==="
-input string InpApiUrl               = "https://api.github.com/repos/timsam8888-lab/fx-analysis-web/contents/mt5-signals.json?ref=strategy-data";
-input string InpFallbackRawUrl       = "https://raw.githubusercontent.com/timsam8888-lab/fx-analysis-web/strategy-data/mt5-signals.json";
+input group "=== 2. 訊號來源 (Local 10s Combo Scanner) ==="
+input string InpApiUrl               = "http://127.0.0.1:8787/mt5-signals.json";
+input string InpFallbackRawUrl       = "";      // 備援訊號網址（留空避免誤讀舊版策略）
 
 input group "=== 3. 策略與下單過濾 (Strategy Filter) ==="
-input bool   InpAllowLimitOrders     = true;    // 啟用掛單策略（方案 1~6）
-input bool   InpAllowMarketOrders    = true;    // 啟用市價策略（方案 7~12）
+input bool   InpAllowLimitOrders     = true;    // 啟用掛單策略（如 FVG 限價）
+input bool   InpAllowMarketOrders    = true;    // 啟用市價策略（5 商品組合主力）
 input bool   InpSkipNewsPaused       = true;    // 重大財經事件前後 30 分鐘自動暫停
-input double InpMinWinRate72         = 75.0;    // 最低 72h 勝率門檻 (%)
+input double InpMinWinRate72         = 75.0;    // 最低綜合分數門檻（%）
 input bool   InpAllowLimitMktFallback= false;   // 掛單價已剛觸及時是否改市價進場（預設嚴格掛單）
-input double InpMaxMarketDriftR      = 0.45;    // 市價單允許偏離原進場價上限（以 R 倍數計）
-input double InpMaxSpreadToRisk      = 0.25;    // 點差超過停損距離的此比例則放棄進場（0.25 = 25%）
+input double InpMaxMarketDriftR      = 0.15;    // 市價單允許偏離原進場價上限（以 R 倍數計）
+input double InpMaxSpreadToRisk      = 0.15;    // 點差超過停損距離的此比例則放棄進場（0.15 = 15%）
 
-input group "=== 4. 資金與倉位控管 (Position Sizing & 100u Guard) ==="
+input group "=== 4. 資金與倉位控管 (Position Sizing & Risk) ==="
 input ENUM_SIZING_MODE InpSizingMode = SIZING_RISK_PERCENT; // 倉位計算模式
-input double InpRiskPercent          = 5.0;     // 單筆風險百分比（%，與網站預設 5% 對齊）
-input double InpFixedRiskUSD         = 5.0;     // 固定風險金額（SIZING_FIXED_USD 時生效）
+input double InpRiskPercent          = 1.0;     // 單筆風險百分比（%）
+input double InpFixedRiskUSD         = 30.0;    // 固定風險金額（SIZING_FIXED_USD 時生效）
 input double InpFixedLot             = 0.01;    // 固定手數（SIZING_FIXED_LOT 時生效）
-input bool   InpSkipIfMinLotOverRisk = true;    // 最小手數(0.01)風險超標時跳過（保護 100u 帳戶）
-input double InpMinLotRiskTolerance  = 1.5;     // 最小手數風險容忍倍數（例如 1.5 表示可容忍到 1.5x）
+input bool   InpSkipIfMinLotOverRisk = true;    // 最小手數(0.01)風險超標時跳過（保護帳戶）
+input double InpMinLotRiskTolerance  = 1.0;     // 最小手數風險容忍倍數（1.0 = 嚴格不超標）
 input double InpMaxLotSize           = 0.10;    // 單筆最大手數硬上限
 
 input group "=== 5. 帳戶風控上限 (Risk Limits) ==="
-input int    InpMaxOpenPositions     = 5;       // 同時最大持倉數
-input int    InpMaxPendingOrders     = 8;       // 同時最大掛單數
+input int    InpMaxOpenPositions     = 2;       // 同時最大持倉數
+input int    InpMaxPendingOrders     = 2;       // 同時最大掛單數
 input int    InpMaxPerSymbol         = 1;       // 單一商品最大持倉＋掛單數
-input double InpDailyLossLimitPct    = 15.0;    // 單日最大虧損熔斷（%，達標後當日停開新倉）
+input double InpDailyLossLimitPct    = 5.0;     // 單日最大虧損熔斷（%，達標後當日停開新倉）
+input int    InpMaxHoldMinutes       = 240;     // 單筆最大持倉時間（分鐘，240=4小時與回測一致，0=不限）
 input int    InpDeviationPoints      = 30;      // 市價單最大允許滑價（Points）
 
 input group "=== 6. 券商商品代碼對應 (Broker Symbol Mapping) ==="
@@ -72,6 +73,7 @@ struct Mt5Signal
    string side;       // "buy" or "sell"
    string orderType;  // "limit" or "market"
    int    stratId;
+   string stratKey;
    string stratLabel;
    double rr;
    double entry;
@@ -134,9 +136,9 @@ int OnInit()
    EventSetTimer(pollSec);
 
    g_lastStatusMsg = "Started (Polling every " + IntegerToString(pollSec) + "s)";
-   Print("[FXAnalysis] EA initialized. Magic=", InpMagicNumber,
+   Print("[FXAnalysis v2.0] EA initialized. Magic=", InpMagicNumber,
          " Mode=", (AccountInfoInteger(ACCOUNT_TRADE_MODE) == ACCOUNT_TRADE_MODE_DEMO ? "DEMO" : "LIVE"),
-         " Poll=", pollSec, "s");
+         " Poll=", pollSec, "s MaxHold=", InpMaxHoldMinutes, "m");
 
    PollAndExecute();
    return(INIT_SUCCEEDED);
@@ -153,7 +155,7 @@ void OnDeinit(const int reason)
 }
 
 //+------------------------------------------------------------------+
-//| Expert tick function (lightweight HUD/daily guard refresh)       |
+//| Expert tick function                                             |
 //+------------------------------------------------------------------+
 void OnTick()
 {
@@ -161,7 +163,7 @@ void OnTick()
 }
 
 //+------------------------------------------------------------------+
-//| Timer function: main polling loop                                |
+//| Timer function: main polling & max-hold exit loop                |
 //+------------------------------------------------------------------+
 void OnTimer()
 {
@@ -171,7 +173,44 @@ void OnTimer()
       return;
    }
    ResetDailyTrackerIfNeeded();
+   CheckMaxHoldPositions();
    PollAndExecute();
+}
+
+//+------------------------------------------------------------------+
+//| Auto-Close Positions Exceeding Max Hold Time (4h = 48 M5 bars)   |
+//+------------------------------------------------------------------+
+void CheckMaxHoldPositions()
+{
+   if(InpMaxHoldMinutes <= 0) return;
+   if(!TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) || !MQLInfoInteger(MQL_TRADE_ALLOWED)) return;
+
+   long maxHoldSec = (long)InpMaxHoldMinutes * 60;
+   datetime nowSrv = TimeCurrent();
+
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0) continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != InpMagicNumber) continue;
+
+      datetime openTime = (datetime)PositionGetInteger(POSITION_TIME);
+      long heldSec = (long)(nowSrv - openTime);
+      if(heldSec >= maxHoldSec)
+      {
+         string sym = PositionGetString(POSITION_SYMBOL);
+         g_trade.SetTypeFillingBySymbol(sym);
+         if(g_trade.PositionClose(ticket, InpDeviationPoints))
+         {
+            g_lastActionMsg = StringFormat("MAX-HOLD CLOSE %s #%I64u (%dm)", sym, ticket, (int)(heldSec / 60));
+            Print("[FXAnalysis] ", g_lastActionMsg);
+         }
+         else
+         {
+            Print("[FXAnalysis] Max-hold close failed for ", sym, " #", ticket, " Code=", g_trade.ResultRetcode());
+         }
+      }
+   }
 }
 
 //+------------------------------------------------------------------+
@@ -228,7 +267,7 @@ void PollAndExecute()
    }
    if(httpCode != 200 || StringLen(jsonBody) < 10)
    {
-      g_lastStatusMsg = "Fetch failed (HTTP " + IntegerToString(httpCode) + ") - check WebRequest URLs";
+      g_lastStatusMsg = "Fetch failed (HTTP " + IntegerToString(httpCode) + ") - check local scanner & WebRequest";
       UpdateDashboard();
       return;
    }
@@ -248,7 +287,7 @@ void PollAndExecute()
    string objStrings[];
    int count = ExtractJsonArrayObjects(jsonBody, "signals", objStrings);
    g_lastSignalCount = count;
-   g_lastStatusMsg = StringFormat("OK (200) | Eligible: %d | Signals: %d", g_lastEligibleCount, count);
+   g_lastStatusMsg = StringFormat("OK (200) | Combos: %d | Signals: %d", g_lastEligibleCount, count);
 
    if(g_dailyHalted)
    {
@@ -276,7 +315,7 @@ void PollAndExecute()
 }
 
 //+------------------------------------------------------------------+
-//| HTTP Fetch with ETag + Raw Fallback                              |
+//| HTTP Fetch with ETag + Optional Fallback                         |
 //+------------------------------------------------------------------+
 int FetchSignalFeed(string &outBody)
 {
@@ -285,8 +324,8 @@ int FetchSignalFeed(string &outBody)
    char result[];
    string respHeaders = "";
 
-   string headers = "User-Agent: FXAnalysis-MT5-EA/1.0\r\n"
-                  + "Accept: application/vnd.github.raw\r\n";
+   string headers = "User-Agent: FXAnalysis-MT5-EA/2.0\r\n"
+                  + "Accept: application/vnd.github.raw, application/json\r\n";
    if(StringLen(g_lastEtag) > 0)
       headers += "If-None-Match: " + g_lastEtag + "\r\n";
 
@@ -295,7 +334,7 @@ int FetchSignalFeed(string &outBody)
    if(code == -1)
    {
       int err = GetLastError();
-      Print("[FXAnalysis] WebRequest error ", err, ". Add https://api.github.com and https://raw.githubusercontent.com in MT5 Options -> Expert Advisors -> Allow WebRequest.");
+      Print("[FXAnalysis] WebRequest error ", err, ". Ensure ", InpApiUrl, " is in MT5 Allow WebRequest list and local scanner is running.");
       return(-1);
    }
 
@@ -311,12 +350,11 @@ int FetchSignalFeed(string &outBody)
       return(200);
    }
 
-   // Fallback to raw.githubusercontent.com if GitHub API is rate-limited (403/429) or unavailable
    if(StringLen(InpFallbackRawUrl) > 0)
    {
       ArrayResize(result, 0);
       respHeaders = "";
-      string rawHeaders = "User-Agent: FXAnalysis-MT5-EA/1.0\r\n";
+      string rawHeaders = "User-Agent: FXAnalysis-MT5-EA/2.0\r\n";
       int rawCode = WebRequest("GET", InpFallbackRawUrl, rawHeaders, 10000, postData, result, respHeaders);
       if(rawCode == 200)
       {
@@ -358,7 +396,7 @@ void ProcessSignal(const Mt5Signal &sig, bool &seenDirty)
       MarkSignalSeen(sig.id, nowUtc); seenDirty = true;
       return;
    }
-   if(sig.expiresAt > 0 && nowUtc >= sig.expiresAt - 60)
+   if(sig.expiresAt > 0 && nowUtc >= sig.expiresAt)
    {
       MarkSignalSeen(sig.id, nowUtc); seenDirty = true;
       return;
@@ -445,6 +483,19 @@ void ProcessSignal(const Mt5Signal &sig, bool &seenDirty)
    double execPrice = isBuy ? ask : bid;
    double calcEntry = (sig.orderType == "market") ? execPrice : entryNorm;
 
+   // For market orders, recalculate exact RR target from real execution price (matches replay-combo-engine.mjs)
+   if(sig.orderType == "market" && sig.rr > 0.0)
+   {
+      double execRisk = isBuy ? (execPrice - slNorm) : (slNorm - execPrice);
+      if(execRisk <= MathMax(minStopDist, point))
+      {
+         g_lastActionMsg = "Skip MKT " + sym + " (Price already beyond SL)";
+         MarkSignalSeen(sig.id, nowUtc); seenDirty = true;
+         return;
+      }
+      tpNorm = NormalizeDouble(execPrice + (isBuy ? 1.0 : -1.0) * execRisk * sig.rr, digits);
+   }
+
    // 6. Position sizing
    double lots = CalculateLots(sym, calcEntry, slNorm);
    if(lots <= 0.0)
@@ -454,12 +505,12 @@ void ProcessSignal(const Mt5Signal &sig, bool &seenDirty)
    }
 
    g_trade.SetTypeFillingBySymbol(sym);
-   string comment = StringFormat("FXA-S%d-1:%.1f", sig.stratId, sig.rr);
+   string tag = (StringLen(sig.stratKey) > 0) ? sig.stratKey : ("S" + IntegerToString(sig.stratId));
+   string comment = StringFormat("FXA-%s-1:%.1f", tag, sig.rr);
 
    bool ok = false;
    if(sig.orderType == "market")
    {
-      // Guard against stale/drifted market entries
       if(isBuy && (execPrice <= slNorm + minStopDist || execPrice >= tpNorm - minStopDist))
       {
          g_lastActionMsg = "Skip MKT " + sym + " (Price already beyond SL/TP)";
@@ -488,11 +539,10 @@ void ProcessSignal(const Mt5Signal &sig, bool &seenDirty)
    }
    else
    {
-      // Limit order (Strategies 1-6)
       long serverOffset = (long)(TimeTradeServer() - TimeGMT());
       datetime expiryServer = (sig.expiresAt > 0)
          ? (datetime)(sig.expiresAt + serverOffset)
-         : (datetime)(TimeTradeServer() + 3600);
+         : (datetime)(TimeTradeServer() + 3000);
 
       if(expiryServer <= TimeTradeServer() + 180)
       {
@@ -540,10 +590,10 @@ void ProcessSignal(const Mt5Signal &sig, bool &seenDirty)
 
    if(ok)
    {
-      g_lastActionMsg = StringFormat("PLACED %s %s %.2f lots (%s 1:%.1f)",
+      g_lastActionMsg = StringFormat("PLACED %s %s %.2f lots (%s)",
                                      sig.orderType == "market" ? "MKT" : "LMT",
                                      sym + " " + (isBuy ? "BUY" : "SELL"),
-                                     lots, comment, sig.rr);
+                                     lots, comment);
       Print("[FXAnalysis] ", g_lastActionMsg,
             " Entry=", DoubleToString(calcEntry, digits),
             " SL=", DoubleToString(slNorm, digits),
@@ -562,7 +612,7 @@ void ProcessSignal(const Mt5Signal &sig, bool &seenDirty)
 }
 
 //+------------------------------------------------------------------+
-//| Position Sizing with 100u Min-Lot Risk Guard                     |
+//| Position Sizing with Strict Min-Lot Risk Guard                   |
 //+------------------------------------------------------------------+
 double CalculateLots(const string sym, const double entryPrice, const double slPrice)
 {
@@ -626,27 +676,24 @@ string ResolveBrokerSymbol(const string pair)
    string candidates[];
    int n = 0;
 
-   // Primary candidate with user prefix/suffix
    AddCandidate(candidates, n, InpSymbolPrefix + clean + InpSymbolSuffix);
    if(StringLen(InpSymbolPrefix) > 0 || StringLen(InpSymbolSuffix) > 0)
       AddCandidate(candidates, n, clean);
 
-   // Aliases for metals / energy / crypto across different MT5 brokers
+   // Aliases for the 5 target products across EBC & major MT5 brokers
    if(clean == "XAUUSD") { AddCandidate(candidates, n, "GOLD"); }
    else if(clean == "XAGUSD") { AddCandidate(candidates, n, "SILVER"); }
-   else if(clean == "XTIUSD") { AddCandidate(candidates, n, "USOIL"); AddCandidate(candidates, n, "WTI"); AddCandidate(candidates, n, "WTICOUSD"); AddCandidate(candidates, n, "CL"); }
-   else if(clean == "BRUSD")  { AddCandidate(candidates, n, "UKOIL"); AddCandidate(candidates, n, "BRENT"); AddCandidate(candidates, n, "BCOUSD"); }
-   else if(clean == "XNGUSD") { AddCandidate(candidates, n, "NATGAS"); AddCandidate(candidates, n, "NGAS"); }
+   else if(clean == "BRUSD")  { AddCandidate(candidates, n, "UKOIL"); AddCandidate(candidates, n, "XBRUSD"); AddCandidate(candidates, n, "BRENT"); AddCandidate(candidates, n, "BCOUSD"); AddCandidate(candidates, n, "UKOUSD"); }
+   else if(clean == "XNGUSD") { AddCandidate(candidates, n, "NATGAS"); AddCandidate(candidates, n, "NATGASUSD"); AddCandidate(candidates, n, "NGAS"); AddCandidate(candidates, n, "NG"); }
    else if(clean == "BTCUSD") { AddCandidate(candidates, n, "BTCUSDT"); AddCandidate(candidates, n, "BITCOIN"); }
+   else if(clean == "XTIUSD") { AddCandidate(candidates, n, "USOIL"); AddCandidate(candidates, n, "XTIUSD"); AddCandidate(candidates, n, "WTI"); AddCandidate(candidates, n, "WTICOUSD"); }
 
-   // 1. Exact match check
    for(int i = 0; i < n; i++)
    {
       if(SymbolExistsExact(candidates[i]))
          return(candidates[i]);
    }
 
-   // 2. Auto-detect broker suffix (e.g., EURUSDm, EURUSD.raw, EURUSDc, EURUSD.pro)
    int total = SymbolsTotal(false);
    for(int c = 0; c < n; c++)
    {
@@ -828,6 +875,7 @@ bool ParseSignalObject(const string obj, Mt5Signal &sig)
    sig.side       = JsonGetString(obj, "side");
    sig.orderType  = JsonGetString(obj, "orderType");
    sig.stratId    = (int)JsonGetLong(obj, "stratId");
+   sig.stratKey   = JsonGetString(obj, "stratKey");
    sig.stratLabel = JsonGetString(obj, "stratLabel");
    sig.rr         = JsonGetDouble(obj, "rr");
    sig.entry      = JsonGetDouble(obj, "entry");
@@ -966,15 +1014,15 @@ void UpdateDashboard()
    string feedStr = (g_lastFeedGenAt > 0) ? TimeToString((datetime)g_lastFeedGenAt, TIME_DATE | TIME_SECONDS) + " UTC" : "N/A";
 
    string text = "";
-   text += "=== FX-analysis AutoTrader (MT5 EA v1.0) ===\n";
+   text += "=== FX-analysis AutoTrader (MT5 EA v2.0 · 5 Combos) ===\n";
    text += "Account: " + mode + " | Equity: $" + DoubleToString(equity, 2)
          + StringFormat(" | Today: %+.2f%%", ddPct) + (g_dailyHalted ? " [HALTED]" : "") + "\n";
    text += "Status: " + g_lastStatusMsg + "\n";
    text += "Last Sync: " + syncStr + " | Feed Time: " + feedStr + "\n";
-   text += StringFormat("Open Pos: %d/%d | Pending: %d/%d | Seen IDs: %d\n",
+   text += StringFormat("Open Pos: %d/%d | Pending: %d/%d | MaxHold: %dm | Seen: %d\n",
                         CountMyPositions(""), InpMaxOpenPositions,
                         CountMyPendingOrders(""), InpMaxPendingOrders,
-                        ArraySize(g_seen));
+                        InpMaxHoldMinutes, ArraySize(g_seen));
    text += "Last Action: " + g_lastActionMsg + "\n";
    Comment(text);
 }

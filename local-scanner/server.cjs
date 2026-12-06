@@ -1,7 +1,8 @@
 'use strict';
 
 /**
- * FX-analysis Local 10-Second Signal Scanner for MT5 EA
+ * FX-analysis Local 10-Second Combo Signal Scanner for MT5 EA (v2.0)
+ * Uses the exact replay-combo-engine.mjs + replay-advanced.mjs from fx-analysis-web
  * Zero external npm dependencies (requires Node.js 20+).
  *
  * Serves:
@@ -13,40 +14,38 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
-const vm = require('node:vm');
+const { pathToFileURL } = require('node:url');
+const zlib = require('node:zlib');
 
 const PORT = Number(process.env.PORT || 8787);
 const HOST = process.env.HOST || '127.0.0.1';
 const SCAN_INTERVAL_MS = Math.max(5, Number(process.env.SCAN_INTERVAL_SEC || 10)) * 1000;
-const SNAPSHOT_REFRESH_MS = 60 * 1000;
+const ARCHIVE_REFRESH_MS = 10 * 60 * 1000;
 const CODE_REFRESH_MS = 30 * 60 * 1000;
-const CONCURRENCY = 6;
-const INTERVAL = '5m';
+const DAY = 86400;
 const STEP = 300;
-const LOOKBACK = 15 * 60;
+const SIGNAL_LOOKBACK_SEC = 600; // accept signals from closed bars within last 10m (2 bars); EA deduplicates by ID
 
 const RAW_MAIN = 'https://raw.githubusercontent.com/timsam8888-lab/fx-analysis-web/main';
-const RAW_DATA = 'https://raw.githubusercontent.com/timsam8888-lab/fx-analysis-web/strategy-data';
-const API_DATA = 'https://api.github.com/repos/timsam8888-lab/fx-analysis-web/contents/strategy-performance.json?ref=strategy-data';
+const RAW_REPLAY = 'https://raw.githubusercontent.com/timsam8888-lab/fx-analysis-web/strategy-data/replay-m5';
 
+const CONFIG_PATH = path.join(__dirname, 'combos.json');
 const CACHE_DIR = path.join(__dirname, '.cache');
 fs.mkdirSync(CACHE_DIR, { recursive: true });
 
-let runtime = null;
-let snapshot = null;
-let snapshotEtag = '';
+let config = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
+let engine = null;          // { PRODUCTS, STRATEGIES, normalizeRows, buildSignals, walkForwardSignals }
 let macroEvents = [];
+let archiveBySymbol = new Map(); // symbol -> Map(time -> [t,o,h,l,c,v])
 let lastCodeSync = 0;
-let lastSnapshotSync = 0;
+let lastArchiveSync = 0;
 let scanning = false;
 
 let latestFeed = {
-  version: 1,
+  version: 2,
+  mode: 'combo-5m',
   generatedAt: Math.floor(Date.now() / 1000),
-  snapshotCutoff: null,
-  minWinRate: 75,
-  style: 'steady',
-  eligibleCount: 0,
+  eligibleCount: config.combos.length,
   signals: [],
 };
 let latestFeedJson = JSON.stringify(latestFeed, null, 2) + '\n';
@@ -56,18 +55,17 @@ function ts() {
   return new Date().toLocaleTimeString('zh-TW', { hour12: false });
 }
 
-async function fetchText(url, headers = {}, timeoutMs = 15000) {
-  const res = await fetch(url, {
-    headers: { 'User-Agent': 'FXAnalysis-LocalScanner/1.0', ...headers },
+async function fetchUrl(url, headers = {}, timeoutMs = 15000) {
+  return fetch(url, {
+    headers: { 'User-Agent': 'FXAnalysis-ComboScanner/2.0', ...headers },
     signal: AbortSignal.timeout(timeoutMs),
   });
-  return res;
 }
 
-async function downloadToCache(relPath) {
-  const localPath = path.join(CACHE_DIR, relPath.replace(/\//g, '__'));
+async function downloadToCache(relPath, cacheName) {
+  const localPath = path.join(CACHE_DIR, cacheName || relPath.replace(/\//g, '__'));
   try {
-    const res = await fetchText(`${RAW_MAIN}/${relPath}`);
+    const res = await fetchUrl(`${RAW_MAIN}/${relPath}`);
     if (res.ok) {
       const text = await res.text();
       fs.writeFileSync(localPath, text, 'utf8');
@@ -82,62 +80,41 @@ async function downloadToCache(relPath) {
   throw new Error(`Unable to load ${relPath} from GitHub or local cache.`);
 }
 
-async function loadStrategyRuntime() {
-  console.log(`[${ts()}] Syncing latest strategy engine from fx-analysis-web...`);
-  const [
-    instrumentsCode,
-    dailyRotationCode,
-    rangeScanCode,
-    appCode,
-    phoneHtml,
-    cryptoCode,
-    calendarText,
-  ] = await Promise.all([
-    downloadToCache('instruments.js'),
-    downloadToCache('daily-rotation.js'),
-    downloadToCache('range-scan.js'),
-    downloadToCache('app.js'),
-    downloadToCache('FX-analysis-phone/index.html'),
-    downloadToCache('crypto-candles.mjs'),
-    downloadToCache('economic-calendar.json'),
+async function loadEngineAndCalendar() {
+  console.log(`[${ts()}] Syncing latest replay-combo-engine.mjs from fx-analysis-web...`);
+  config = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
+
+  const [engineSrc, advancedSrc, calendarText] = await Promise.all([
+    downloadToCache('replay-combo-engine.mjs', 'replay-combo-engine.raw.mjs'),
+    downloadToCache('replay-advanced.mjs', 'replay-advanced.mjs'),
+    downloadToCache('economic-calendar.json', 'economic-calendar.json'),
   ]);
 
-  const instrumentsMod = { exports: {} };
-  vm.runInNewContext(instrumentsCode, { module: instrumentsMod, exports: instrumentsMod.exports });
-  const instruments = instrumentsMod.exports;
-  const { specialInstruments } = instruments;
+  // Write local ESM modules with clean import and exported buildSignals
+  const patchedEngine = engineSrc
+    .replace(/['"]\.\/replay-advanced\.mjs\?[^'"]*['"]/g, "'./replay-advanced.mjs'")
+    + '\nexport { buildSignals };\n';
 
-  const cryptoPath = path.join(CACHE_DIR, 'crypto-candles.mjs');
-  fs.writeFileSync(cryptoPath, cryptoCode, 'utf8');
-  const { fetchCryptoCandles } = await import(`file://${cryptoPath}?t=${Date.now()}`);
+  const engineFile = path.join(CACHE_DIR, 'replay-combo-engine.mjs');
+  const advancedFile = path.join(CACHE_DIR, 'replay-advanced.mjs');
+  fs.writeFileSync(advancedFile, advancedSrc, 'utf8');
+  fs.writeFileSync(engineFile, patchedEngine, 'utf8');
 
-  const minWinRate = Number(phoneHtml.match(/id="smart-rotation-panel" data-min-win-rate="(\d+)"/)?.[1]) || 75;
+  const stamp = `?t=${Date.now()}`;
+  const comboMod = await import(pathToFileURL(engineFile).href + stamp);
+  const advMod = await import(pathToFileURL(advancedFile).href + stamp);
 
-  const context = vm.createContext({
-    URL,
-    URLSearchParams,
-    fetch,
-    energyInstruments: specialInstruments,
-    cryptoInstruments: Object.fromEntries(
-      Object.entries(specialInstruments).filter(([pair]) => /^(BTC|ETH)\//.test(pair)),
-    ),
-    compareTime: (a, b) => a - b,
-    refreshBySource: {},
-  });
-
-  vm.runInContext(dailyRotationCode, context, { filename: 'daily-rotation.js' });
-  vm.runInContext(rangeScanCode, context, { filename: 'range-scan.js' });
-
-  for (const name of [
-    'intervalMeta', 'nyClock', 'pipSizes', 'patternScanners', 'isNyWeekendClosed',
-    'isFxBarClosed', 'getSmtPeerPair', 'fetchBiquote', 'rangeMatchKey', 'resolveEffectiveSignalStatus',
-  ]) {
-    const declaration = appCode.match(new RegExp(
-      `^(?:const |(?:async )?function )${name}\\b[\\s\\S]*?^\\}[);]*`, 'm',
-    ));
-    if (!declaration) throw new Error(`Missing app.js declaration: ${name}`);
-    vm.runInContext(declaration[0], context, { filename: 'app.js' });
+  if (typeof comboMod.buildSignals !== 'function' || typeof advMod.walkForwardSignals !== 'function') {
+    throw new Error('Failed to load buildSignals / walkForwardSignals from fx-analysis-web.');
   }
+
+  engine = {
+    PRODUCTS: comboMod.PRODUCTS,
+    STRATEGIES: comboMod.STRATEGIES,
+    normalizeRows: comboMod.normalizeRows,
+    buildSignals: comboMod.buildSignals,
+    walkForwardSignals: advMod.walkForwardSignals,
+  };
 
   try {
     const parsedCal = JSON.parse(calendarText);
@@ -146,49 +123,95 @@ async function loadStrategyRuntime() {
     macroEvents = [];
   }
 
-  const pairs = instruments.flatMap(([, rows]) => rows.map(([pair]) => pair));
-  runtime = {
-    context,
-    pairs,
-    specialInstruments,
-    fetchCryptoCandles,
-    minWinRate,
-    strategyIds: vm.runInContext('strategyGroups.all', context),
-    scanners: vm.runInContext('patternScanners', context),
-    pipSizes: vm.runInContext('pipSizes', context),
-  };
   lastCodeSync = Date.now();
-  console.log(`[${ts()}] Strategy engine ready (${pairs.length} instruments, minWinRate=${minWinRate}%, ${macroEvents.length} macro events).`);
+  console.log(`[${ts()}] Combo engine ready (${config.combos.length} products, ${macroEvents.length} macro events).`);
+  for (const c of config.combos) {
+    console.log(`   - ${c.pair.padEnd(8)} | RR 1:${c.rr} | [${c.strategies.join(', ')}]`);
+  }
 }
 
-async function refreshSnapshot() {
+async function refreshReplayArchive() {
   try {
-    const headers = { Accept: 'application/vnd.github.raw' };
-    if (snapshotEtag) headers['If-None-Match'] = snapshotEtag;
-    const res = await fetchText(API_DATA, headers, 12000);
-    if (res.status === 304) {
-      lastSnapshotSync = Date.now();
-      return;
-    }
-    if (res.ok) {
-      const etag = res.headers.get('etag');
-      if (etag) snapshotEtag = etag;
-      snapshot = await res.json();
-      lastSnapshotSync = Date.now();
-      return;
-    }
-  } catch {}
+    const idxRes = await fetchUrl(`${RAW_REPLAY}/index.json`, {}, 12000);
+    if (!idxRes.ok) throw new Error(`HTTP ${idxRes.status}`);
+    const index = await idxRes.json();
+    const weeks = Array.isArray(index.weeks) ? index.weeks.filter(k => /^\d{4}-\d{2}-\d{2}$/.test(k)) : [];
+    // Keep the most recent 4 weeks (~21-28 days, plenty for 14-day walkMl training + 60-bar warmup)
+    const recentWeeks = weeks.slice(-4);
+    const wantedSymbols = new Set(config.combos.map(c => c.symbol));
+    const merged = new Map();
+    for (const sym of wantedSymbols) merged.set(sym, new Map());
 
-  // Fallback to raw.githubusercontent.com
-  try {
-    const res = await fetchText(`${RAW_DATA}/strategy-performance.json`, {}, 12000);
-    if (res.ok) {
-      snapshot = await res.json();
-      lastSnapshotSync = Date.now();
+    for (const weekKey of recentWeeks) {
+      const res = await fetchUrl(`${RAW_REPLAY}/${weekKey}.json.gz`, {}, 20000);
+      if (!res.ok) continue;
+      const buf = Buffer.from(await res.arrayBuffer());
+      const json = JSON.parse(zlib.gunzipSync(buf).toString('utf8'));
+      for (const sym of wantedSymbols) {
+        const rows = json[sym];
+        if (!Array.isArray(rows)) continue;
+        const map = merged.get(sym);
+        for (const row of rows) {
+          if (Array.isArray(row) && row.length >= 5) {
+            map.set(row[0], [row[0], row[1], row[2], row[3], row[4], Number.isFinite(row[5]) ? row[5] : 0]);
+          }
+        }
+      }
     }
+
+    archiveBySymbol = merged;
+    lastArchiveSync = Date.now();
+    const counts = config.combos.map(c => `${c.symbol}:${merged.get(c.symbol)?.size ?? 0}`).join(' ');
+    console.log(`[${ts()}] Archive synced (${recentWeeks.join(', ')}) -> ${counts}`);
   } catch (err) {
-    console.warn(`[${ts()}] Snapshot refresh warning: ${err.message}`);
+    console.warn(`[${ts()}] Archive refresh warning: ${err.message}`);
   }
+}
+
+async function fetchLiveRows(combo) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (combo.provider === 'bitstamp' || combo.symbol === 'BTCUSD') {
+    const url = 'https://www.bitstamp.net/api/v2/ohlc/btcusd/?step=300&limit=500&exclude_current_candle=true';
+    const res = await fetchUrl(url, {}, 8000);
+    if (!res.ok) throw new Error(`Bitstamp HTTP ${res.status}`);
+    const payload = await res.json();
+    const ohlc = payload?.data?.ohlc;
+    if (!Array.isArray(ohlc)) throw new Error('Invalid Bitstamp response');
+    const out = [];
+    for (const row of ohlc) {
+      const t = Number(row.timestamp);
+      const o = Number(row.open), h = Number(row.high), l = Number(row.low), c = Number(row.close);
+      const v = Number(row.volume);
+      if (Number.isInteger(t) && t % STEP === 0 && t + STEP <= nowSec &&
+          [o, h, l, c].every(n => Number.isFinite(n) && n > 0) &&
+          h >= Math.max(o, c) && l <= Math.min(o, c)) {
+        out.push([t, o, h, l, c, Number.isFinite(v) && v > 0 ? v : 0]);
+      }
+    }
+    return out;
+  }
+
+  const bqSym = combo.biquote || combo.symbol;
+  const url = `https://biquote.io/api/${bqSym}/ohlc?interval=5m&limit=500`;
+  const res = await fetchUrl(url, {}, 8000);
+  if (!res.ok) throw new Error(`biquote ${bqSym} HTTP ${res.status}`);
+  const payload = await res.json();
+  if (!Array.isArray(payload?.bars)) throw new Error(`Invalid biquote response for ${bqSym}`);
+  const out = [];
+  for (const row of payload.bars) {
+    if (row.isOpen === true) continue;
+    const t = Math.floor(Date.parse(row.openTime) / 1000);
+    const o = Number(row.open), h = Number(row.high), l = Number(row.low), c = Number(row.close);
+    const rawVol = Number(row.volume);
+    const rawTick = Number(row.tickVolume);
+    const v = (Number.isFinite(rawVol) && rawVol > 0) ? rawVol : ((Number.isFinite(rawTick) && rawTick > 0) ? rawTick : 0);
+    if (Number.isInteger(t) && t % STEP === 0 && t + STEP <= nowSec &&
+        [o, h, l, c].every(n => Number.isFinite(n) && n > 0) &&
+        h >= Math.max(o, c) && l <= Math.min(o, c)) {
+      out.push([t, o, h, l, c, v]);
+    }
+  }
+  return out;
 }
 
 function eventAffectsPair(ev, pair) {
@@ -214,128 +237,151 @@ function getNewsPause(events, pair, nowSec) {
   return `${latest.currency} ${latest.titleZh || latest.title || 'High Impact News'}`;
 }
 
+function evaluateComboSignals(combo, bars, nowSec) {
+  const product = engine.PRODUCTS[combo.symbol];
+  if (!product || bars.length < 70) return [];
+
+  const allOrder = Object.keys(engine.STRATEGIES);
+  const stratOrder = new Map(allOrder.map((id, idx) => [id, idx]));
+
+  const normalIds = combo.strategies.filter(id => id !== 'walkMl' && id !== 'bookImbalance');
+  const rawSignals = engine.buildSignals(bars, normalIds);
+
+  if (combo.strategies.includes('walkMl')) {
+    const commission = Number(config.commissionPerLot ?? 6);
+    const slipRate = Number(config.slippageBps ?? 1) / 10000;
+    const fee = product.units ? commission / product.units : 0;
+    const feeRate = fee / bars[0][4] + slipRate;
+    rawSignals.push(...engine.walkForwardSignals(bars, feeRate));
+  }
+
+  // Group signals by bar index (only recent closed bars within SIGNAL_LOOKBACK_SEC)
+  const byBar = new Map();
+  for (const sig of rawSignals) {
+    const bar = bars[sig.i];
+    if (!bar) continue;
+    const formedAt = bar[0] + STEP;
+    if (formedAt < nowSec - SIGNAL_LOOKBACK_SEC || formedAt > nowSec) continue;
+    if (!byBar.has(sig.i)) byBar.set(sig.i, []);
+    byBar.get(sig.i).push(sig);
+  }
+
+  const emitted = [];
+  for (const [barIdx, candidates] of byBar) {
+    // Follow replay-combo-engine.mjs conflict rule:
+    // Same-bar opposite directions cancel out; same direction picks earliest strategy in STRATEGIES order.
+    candidates.sort((a, b) => (stratOrder.get(a.id) ?? 999) - (stratOrder.get(b.id) ?? 999));
+    let chosen = null;
+    let agreedSide = null;
+    let conflict = false;
+    for (const cand of candidates) {
+      if (agreedSide != null && cand.side !== agreedSide) {
+        conflict = true;
+        break;
+      }
+      agreedSide = cand.side;
+      if (!chosen) chosen = cand;
+    }
+    if (conflict || !chosen) continue;
+
+    const bar = bars[barIdx];
+    const barTime = bar[0];
+    const formedAt = barTime + STEP;
+    const isLimit = chosen.limit != null;
+    const entry = isLimit ? chosen.limit : bar[4];
+    const sl = chosen.stop;
+    const risk = (entry - sl) * chosen.side;
+    if (!(risk > entry * 1e-10)) continue;
+
+    const tp = entry + chosen.side * risk * combo.rr;
+    const sideStr = chosen.side > 0 ? 'buy' : 'sell';
+    const expiresAt = isLimit ? (barTime + STEP * 11) : (formedAt + 120);
+    const newsPause = getNewsPause(macroEvents, combo.pair, nowSec);
+    const stratName = engine.STRATEGIES[chosen.id]?.name || chosen.id;
+
+    emitted.push({
+      id: `combo2:${combo.symbol}:${barTime}:${sideStr}:rr${combo.rr}`,
+      pair: combo.pair,
+      side: sideStr,
+      orderType: isLimit ? 'limit' : 'market',
+      stratId: (stratOrder.get(chosen.id) ?? 0) + 1,
+      stratKey: chosen.id,
+      stratLabel: stratName,
+      rr: combo.rr,
+      entry,
+      sl,
+      tp,
+      formedAt,
+      expiresAt,
+      maxHoldMinutes: Number(config.maxHoldMinutes ?? 240),
+      score: combo.score,
+      wr72: combo.score,
+      netR72: 0,
+      newsPaused: Boolean(newsPause),
+      newsReason: newsPause || '',
+    });
+  }
+
+  return emitted;
+}
+
 async function runScanCycle() {
   if (scanning) return;
   scanning = true;
   const started = Date.now();
   try {
-    if (!runtime || Date.now() - lastCodeSync > CODE_REFRESH_MS) {
-      await loadStrategyRuntime();
+    if (!engine || Date.now() - lastCodeSync > CODE_REFRESH_MS) {
+      await loadEngineAndCalendar();
     }
-    if (!snapshot || Date.now() - lastSnapshotSync > SNAPSHOT_REFRESH_MS) {
-      await refreshSnapshot();
-    }
-    if (!snapshot || !snapshot.byRr) {
-      console.warn(`[${ts()}] Waiting for strategy-performance.json...`);
-      return;
+    if (!archiveBySymbol.size || Date.now() - lastArchiveSync > ARCHIVE_REFRESH_MS) {
+      await refreshReplayArchive();
     }
 
-    const { context, pairs, specialInstruments, fetchCryptoCandles, minWinRate, strategyIds, scanners, pipSizes } = runtime;
-    const plan = context.computeDailyRotation(snapshot, pairs, 'steady', {
-      maxPerPair: Infinity,
-      minWinRate,
-      rankByWinRate: true,
-      rejectNegativeWindows: true,
-      strategyIds,
-    });
+    const nowSec = Math.floor(Date.now() / 1000);
+    const allSignals = [];
+    let okCount = 0;
+    const barSummaries = [];
 
-    const required = new Set(plan.primary.map(job => job.pair));
-    for (const job of plan.primary) {
-      if (job.stratId === 4) {
-        const peer = context.getSmtPeerPair(job.pair);
-        if (peer) required.add(peer);
-      }
-    }
-
-    const candles = new Map();
-    const queue = [...required];
-    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, queue.length) }, async () => {
-      while (queue.length) {
-        const pair = queue.shift();
-        try {
-          const signal = AbortSignal.timeout(8000);
-          const bars = context.cryptoInstruments[pair]
-            ? await fetchCryptoCandles(pair, INTERVAL, { limit: 300, signal, closedOnly: false })
-            : (await context.fetchBiquote(pair, INTERVAL, signal, { scanWindow: true })).candles;
-          candles.set(pair, bars);
-        } catch {}
+    await Promise.all(config.combos.map(async combo => {
+      try {
+        const liveRows = await fetchLiveRows(combo);
+        const mergedMap = new Map(archiveBySymbol.get(combo.symbol) ?? []);
+        for (const row of liveRows) {
+          mergedMap.set(row[0], row);
+        }
+        const cutoff16d = nowSec - 16 * DAY;
+        const recentRows = [];
+        for (const row of mergedMap.values()) {
+          if (row[0] >= cutoff16d) recentRows.push(row);
+        }
+        const bars = engine.normalizeRows(recentRows, nowSec);
+        okCount++;
+        const sigs = evaluateComboSignals(combo, bars, nowSec);
+        allSignals.push(...sigs);
+        barSummaries.push(`${combo.symbol}:${bars.length}`);
+      } catch (err) {
+        console.warn(`[${ts()}] ${combo.pair} fetch error: ${err.message}`);
       }
     }));
 
-    const asOf = Math.floor(Date.now() / 1000);
-    const mt5Signals = [];
-    const seenIds = new Set();
-
-    for (const job of plan.primary) {
-      const { pair, rr } = job;
-      const bars = candles.get(pair);
-      const peerData = job.stratId === 4 ? candles.get(context.getSmtPeerPair(pair)) : undefined;
-      if (!bars?.length || (job.stratId === 4 && !peerData?.length)) continue;
-      const pipSize = specialInstruments[pair]?.pip ?? pipSizes[pair] ?? 0.0001;
-      const options = {
-        pair,
-        isMetal: job.isMetal,
-        peerData,
-        pipSize,
-        rr,
-        spread: context.proTradeCost(pipSize, pair),
-      };
-      const isClosed = time => context.isFxBarClosed(time, INTERVAL, pair);
-      for (const kind of [job.bullKind, job.bearKind]) {
-        const { match } = scanners[kind](bars, STEP, asOf, isClosed, options);
-        const formedAt = match?.setupFormedAt ?? match?.formedAt;
-        if (!(formedAt >= asOf - LOOKBACK && formedAt <= asOf)) continue;
-        const isMarket = job.orderType === 'market';
-        const eligibleStatus = isMarket ? 'fresh-entry' : 'pending';
-        if (context.resolveEffectiveSignalStatus(match, asOf) !== eligibleStatus) continue;
-        const id = context.rangeMatchKey({ ...match, pair, interval: INTERVAL, kind, rr, rotationJobKey: true });
-        if (seenIds.has(id)) continue;
-        const entry = Number(match.entry ?? match.smcPlan?.entry);
-        const sl = Number(match.sl ?? match.smcPlan?.sl);
-        const tp = Number(match.target ?? match.smcPlan?.tp);
-        if (!Number.isFinite(entry) || !Number.isFinite(sl) || !Number.isFinite(tp)) continue;
-        seenIds.add(id);
-        const side = kind.endsWith('-bull') ? 'buy' : 'sell';
-        const expiresAt = Number.isFinite(match.expiresAt)
-          ? Math.floor(match.expiresAt)
-          : Math.floor(formedAt + (isMarket ? 10 * 60 : 60 * 60));
-        const newsPause = getNewsPause(macroEvents, pair, asOf);
-        mt5Signals.push({
-          id,
-          pair,
-          side,
-          orderType: isMarket ? 'market' : 'limit',
-          stratId: job.stratId,
-          stratLabel: job.stratLabel,
-          rr,
-          entry,
-          sl,
-          tp,
-          formedAt: Math.floor(formedAt),
-          expiresAt,
-          wr72: Number(job.wr72.toFixed(1)),
-          netR72: Number(job.netR72.toFixed(2)),
-          newsPaused: Boolean(newsPause),
-          newsReason: newsPause || '',
-        });
-      }
-    }
+    allSignals.sort((a, b) => a.formedAt - b.formedAt || a.pair.localeCompare(b.pair));
 
     latestFeed = {
-      version: 1,
-      generatedAt: asOf,
-      snapshotCutoff: snapshot.cutoff ?? null,
-      minWinRate,
-      style: 'steady',
-      eligibleCount: plan.primary.length,
-      signals: mt5Signals,
+      version: 2,
+      mode: 'combo-5m',
+      generatedAt: nowSec,
+      eligibleCount: config.combos.length,
+      signals: allSignals,
     };
     latestFeedJson = JSON.stringify(latestFeed, null, 2) + '\n';
-    const hash = crypto.createHash('sha1').update(JSON.stringify(mt5Signals)).digest('hex').slice(0, 12);
-    latestEtag = `"${hash}-${Math.floor(asOf / 60)}"`;
+    const hash = crypto.createHash('sha1').update(JSON.stringify(allSignals)).digest('hex').slice(0, 12);
+    latestEtag = `"${hash}-${Math.floor(nowSec / 30)}"`;
 
     const elapsed = ((Date.now() - started) / 1000).toFixed(1);
-    console.log(`[${ts()}] Scan OK (${elapsed}s) | Pairs: ${candles.size}/${required.size} | Primary: ${plan.primary.length} | Active Signals: ${mt5Signals.length}`);
+    console.log(`[${ts()}] Scan OK (${elapsed}s) | ${okCount}/${config.combos.length} [${barSummaries.join(' ')}] | Signals: ${allSignals.length}`);
+    for (const s of allSignals) {
+      console.log(`   >>> SIGNAL ${s.pair} ${s.orderType.toUpperCase()} ${s.side.toUpperCase()} (${s.stratKey} 1:${s.rr}) Entry=${s.entry} SL=${s.sl} TP=${s.tp}${s.newsPaused ? ' [NEWS PAUSED]' : ''}`);
+    }
   } catch (err) {
     console.error(`[${ts()}] Scan error: ${err.message}`);
   } finally {
@@ -362,8 +408,9 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify({
       ok: true,
+      mode: 'combo-5m',
+      products: config.combos.map(c => c.pair),
       generatedAt: latestFeed.generatedAt,
-      eligibleCount: latestFeed.eligibleCount,
       signals: latestFeed.signals.length,
     }));
     return;
@@ -374,9 +421,9 @@ const server = http.createServer((req, res) => {
 
 server.listen(PORT, HOST, async () => {
   console.log('==============================================================');
-  console.log('  FX-analysis Local 10s Scanner for MT5 EA');
+  console.log('  FX-analysis 5-Product Combo Scanner v2.0 (10s Local Feed)');
   console.log(`  Feed URL : http://${HOST}:${PORT}/mt5-signals.json`);
-  console.log(`  Interval : every ${SCAN_INTERVAL_MS / 1000} seconds`);
+  console.log(`  Interval : every ${SCAN_INTERVAL_MS / 1000} seconds (5m closed bars)`);
   console.log('==============================================================');
   await runScanCycle();
   setInterval(runScanCycle, SCAN_INTERVAL_MS);
