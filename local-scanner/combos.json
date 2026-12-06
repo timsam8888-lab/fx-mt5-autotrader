@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "description": "FX-analysis 五分盤綜合第一名 6 商品組合設定（XAU/XAG/XBR/XTI/XNG/BTC）",
+  "description": "FX-analysis 五分盤綜合第一名 5 商品組合設定（XAU/XAG/XBR/XNG/BTC）",
   "commissionPerLot": 6,
   "slippageBps": 1,
   "maxHoldMinutes": 240,
@@ -31,15 +31,6 @@
       "rr": 2,
       "score": 99.3,
       "label": "SMA10/30交叉＋逐日機器學習"
-    },
-    {
-      "symbol": "XTIUSD",
-      "pair": "XTI/USD",
-      "biquote": "USOIL",
-      "strategies": ["crows", "zrev"],
-      "rr": 3,
-      "score": 99.4,
-      "label": "三根同色反轉＋Z分數均值回歸"
     },
     {
       "symbol": "XNGUSD",

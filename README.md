@@ -1,17 +1,16 @@
-# FX-analysis MT5 全自動交易系統（v2.0 · 五分盤 6 商品策略組合）
+# FX-analysis MT5 全自動交易系統（v2.0 · 五分盤 5 商品策略組合）
 
-直接對接 [fx-analysis-web](https://timsam8888-lab.github.io/fx-analysis-web/) 最新 **「五分盤策略組合回測引擎（`replay-combo-engine.mjs` + `replay-advanced.mjs`）」**，專攻綜合排名第一名的 6 項核心商品，搭配本機 10 秒極速掃描器與純 MQL5 EA 全自動執行。
+直接對接 [fx-analysis-web](https://timsam8888-lab.github.io/fx-analysis-web/) 最新 **「五分盤策略組合回測引擎（`replay-combo-engine.mjs` + `replay-advanced.mjs`）」**，專攻綜合排名第一名的 5 項核心商品（不含 XTI），搭配本機 10 秒極速掃描器與純 MQL5 EA 全自動執行。
 
 ---
 
-## 目前啟用的 6 商品策略組合（`local-scanner/combos.json`）
+## 目前啟用的 5 商品策略組合（`local-scanner/combos.json`）
 
 | 商品 | 策略組合（M5 收盤觸發） | 停損：停利 | 20 天綜合分 | 執行規則 |
 | :--- | :--- | :---: | :---: | :--- |
 | **XAU/USD** | `20 根區間突破` + `MACD＋近期高低` + `亞洲箱突破＋趨勢` | **1:3** | `98.9` | 市價進場・4h 最大持倉 |
 | **XAG/USD** | `均線趨勢回踩再突破` + `20 根區間突破` + `EMA＋RSI＋隨機指標` + `EMA9/21＋結構止損` | **1:3** | `99.9` | 市價進場・4h 最大持倉 |
 | **XBR/USD** | `SMA10/30 交叉` + `逐日更新的機器學習` | **1:2** | `99.3` | 市價進場・4h 最大持倉 |
-| **XTI/USD** | `三根同色反轉` + `Z 分數均值回歸` | **1:3** | `99.4` | 市價進場・4h 最大持倉 |
 | **XNG/USD** | `RSI30/70 回歸` + `三根同色反轉` + `VWAP 耗竭回歸` + `Z 分數均值回歸` | **1:3** | `99.4` | 市價進場・4h 最大持倉 |
 | **BTC/USD** | `布林帶＋RSI＋EMA` + `CofiBit 隨機動能` + `逐日更新的機器學習` | **1:1** | `96.2` | 市價進場・4h 最大持倉 |
 
