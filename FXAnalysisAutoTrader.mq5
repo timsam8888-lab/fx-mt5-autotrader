@@ -683,7 +683,7 @@ string ResolveBrokerSymbol(const string pair)
    // Aliases for the 5 target products across EBC & major MT5 brokers
    if(clean == "XAUUSD") { AddCandidate(candidates, n, "GOLD"); }
    else if(clean == "XAGUSD") { AddCandidate(candidates, n, "SILVER"); }
-   else if(clean == "BRUSD")  { AddCandidate(candidates, n, "UKOIL"); AddCandidate(candidates, n, "XBRUSD"); AddCandidate(candidates, n, "BRENT"); AddCandidate(candidates, n, "BCOUSD"); AddCandidate(candidates, n, "UKOUSD"); }
+   else if(clean == "XBRUSD" || clean == "BRUSD") { AddCandidate(candidates, n, "XBRUSD"); AddCandidate(candidates, n, "UKOIL"); AddCandidate(candidates, n, "BRENT"); AddCandidate(candidates, n, "BCOUSD"); AddCandidate(candidates, n, "UKOUSD"); }
    else if(clean == "XNGUSD") { AddCandidate(candidates, n, "NATGAS"); AddCandidate(candidates, n, "NATGASUSD"); AddCandidate(candidates, n, "NGAS"); AddCandidate(candidates, n, "NG"); }
    else if(clean == "BTCUSD") { AddCandidate(candidates, n, "BTCUSDT"); AddCandidate(candidates, n, "BITCOIN"); }
    else if(clean == "XTIUSD") { AddCandidate(candidates, n, "USOIL"); AddCandidate(candidates, n, "XTIUSD"); AddCandidate(candidates, n, "WTI"); AddCandidate(candidates, n, "WTICOUSD"); }

@@ -25,7 +25,7 @@
     },
     {
       "symbol": "BRUSD",
-      "pair": "BR/USD",
+      "pair": "XBR/USD",
       "biquote": "UKOIL",
       "strategies": ["sma", "walkMl"],
       "rr": 2,
